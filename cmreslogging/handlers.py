@@ -11,12 +11,14 @@ from elasticsearch import Elasticsearch, RequestsHttpConnection
 
 try:
     from requests_kerberos import HTTPKerberosAuth, DISABLED
+
     CMR_KERBEROS_SUPPORTED = True
 except ImportError:
     CMR_KERBEROS_SUPPORTED = False
 
 try:
     from requests_aws4auth import AWS4Auth
+
     AWS4AUTH_SUPPORTED = True
 except ImportError:
     AWS4AUTH_SUPPORTED = False
@@ -79,6 +81,7 @@ class CMRESHandler(logging.Handler):
     __LOGGING_FILTER_FIELDS = ['msecs',
                                'relativeCreated',
                                'levelno',
+                               'msg',
                                'created']
 
     @staticmethod
@@ -133,6 +136,7 @@ class CMRESHandler(logging.Handler):
                  verify_ssl=__DEFAULT_VERIFY_SSL,
                  buffer_size=__DEFAULT_BUFFER_SIZE,
                  flush_frequency_in_sec=__DEFAULT_FLUSH_FREQ_INSEC,
+                 max_retries=10,
                  es_index_name=__DEFAULT_ES_INDEX_NAME,
                  index_name_frequency=__DEFAULT_INDEX_FREQUENCY,
                  es_doc_type=__DEFAULT_ES_DOC_TYPE,
@@ -186,6 +190,7 @@ class CMRESHandler(logging.Handler):
         self.verify_certs = verify_ssl
         self.buffer_size = buffer_size
         self.flush_frequency_in_sec = flush_frequency_in_sec
+        self.max_retries = max_retries
         self.es_index_name = es_index_name
         self.index_name_frequency = index_name_frequency
         self.es_doc_type = es_doc_type
@@ -276,6 +281,13 @@ class CMRESHandler(logging.Handler):
         current_date = datetime.datetime.utcfromtimestamp(timestamp)
         return "{0!s}.{1:03d}Z".format(current_date.strftime('%Y-%m-%dT%H:%M:%S'), int(current_date.microsecond / 1000))
 
+    def error_handler(self, exception):
+        """
+        This function can be implemented by the client to handle errors that happen when trying to write logs to ES.
+        :param exception python exception that raised while writing to ES
+        """
+        pass
+
     def flush(self):
         """ Flushes the buffer into ES
         :return: None
@@ -297,12 +309,17 @@ class CMRESHandler(logging.Handler):
                     }
                     for log_record in logs_buffer
                 )
+                # say we send 100 records, and get errors from 3.
+                # Then 97 will be uploaded successfully and an exception will be raised with a summary of the 3 errors.
+                # that's why we don't need the return value from the bulk.
                 eshelpers.bulk(
                     client=self.__get_es_client(),
                     actions=actions,
-                    stats_only=True
+                    stats_only=True,
+                    max_retries=self.max_retries,
                 )
             except Exception as exception:
+                self.error_handler(exception)
                 if self.raise_on_indexing_exceptions:
                     raise exception
 
